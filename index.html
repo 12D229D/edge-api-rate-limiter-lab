@@ -1,0 +1,288 @@
+<!DOCTYPE html>
+<html lang="es">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0">
+  <title>Edge API Rate-Limiter & Traffic Shaping Simulator</title>
+  
+  <!-- Tipografía Google Fonts de alto rendimiento: Inter y JetBrains Mono -->
+  <link rel="preconnect" href="https://fonts.googleapis.com">
+  <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+  <link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700&family=JetBrains+Mono:wght@400;500;700&display=swap" rel="stylesheet">
+  
+  <link rel="stylesheet" href="css/style.css">
+</head>
+<body>
+
+  <!-- Encabezado Semántico -->
+  <header class="app-header">
+    <div class="brand">
+      <div class="brand-icon">⚡</div>
+      <div class="brand-text">
+        <h1>Edge API Rate-Limiter & Traffic Shaping Lab</h1>
+        <div class="brand-subtitle">Cloudflare Workers • Resilience Architecture • SQLite Telemetry</div>
+      </div>
+    </div>
+    <div class="header-badges">
+      <span class="badge badge-live"><span class="pulse-dot"></span> Edge Runtime: Active</span>
+      <span class="badge">IETF RFC 6585 / Draft</span>
+      <span class="badge">SQLite 3.45+ (D1)</span>
+    </div>
+  </header>
+
+  <!-- Contenedor Principal en Grid -->
+  <main class="app-container">
+
+    <!-- Panel Izquierdo: Configuración de Algoritmos y Tráfico -->
+    <aside class="panel">
+      <div class="panel-title">
+        <span class="icon">⚙️</span> Configuración del Gateway
+      </div>
+
+      <div class="control-group">
+        <label for="select-algo">Algoritmo de Rate Limiting:</label>
+        <select id="select-algo">
+          <option value="token_bucket" selected>1. Token Bucket (Ráfagas + Refill)</option>
+          <option value="leaky_bucket">2. Leaky Bucket (FIFO Suavizado)</option>
+          <option value="fixed_window">3. Fixed Window Counter (Borde de Minuto)</option>
+          <option value="sliding_window_log">4. Sliding Window Log (Exacto O(N))</option>
+          <option value="sliding_window_counter">5. Sliding Window Counter (Ponderado Edge)</option>
+        </select>
+        <p id="algo-desc" style="font-size: 0.72rem; color: var(--text-dim); margin-top: 0.2rem;">
+          Cubeta de tokens recargada a ritmo constante. Permite ráfagas cortas mientras haya tokens disponibles.
+        </p>
+      </div>
+
+      <div class="control-group">
+        <label for="input-capacity">Capacidad / Límite de Cuota: <span class="val-display" id="val-capacity">50</span></label>
+        <input type="number" id="input-capacity" value="50" min="5" max="500">
+      </div>
+
+      <div class="control-group">
+        <label for="input-refill">Tasa de Recarga / Drenaje: <span class="val-display" id="val-refill">15/s</span></label>
+        <input type="number" id="input-refill" value="15" min="1" max="100">
+      </div>
+
+      <div class="control-group">
+        <label for="input-window">Ventana Temporal (segundos): <span class="val-display" id="val-window">10s</span></label>
+        <input type="number" id="input-window" value="10" min="2" max="60">
+      </div>
+
+      <hr style="border: none; border-top: 1px solid var(--border-subtle);">
+
+      <div class="panel-title">
+        <span class="icon">🌊</span> Generador de Carga
+      </div>
+
+      <div class="control-group">
+        <label for="select-profile">Perfil de Tráfico:</label>
+        <select id="select-profile">
+          <option value="constant">Flujo Continuo Estable</option>
+          <option value="burst">Ráfagas Periódicas (Spikes 3.5x)</option>
+          <option value="botnet">Ataque L7 / Tráfico Botnet Caótico</option>
+          <option value="edge_spike">Boundary Spike (Segundo 59)</option>
+        </select>
+      </div>
+
+      <div class="control-group">
+        <label for="range-rps">Intensidad de Peticiones: <span class="val-display" id="val-rps">20 req/s</span></label>
+        <input type="range" id="range-rps" min="1" max="100" value="20">
+      </div>
+
+      <div class="control-group">
+        <label for="select-client">Identidad del Cliente (Edge Auth):</label>
+        <select id="select-client">
+          <option value="0">Client 1 (198.51.100.14 - Free Tier)</option>
+          <option value="1">Client 2 (203.0.113.88 - Pro Tier)</option>
+          <option value="2">Client 3 (192.0.2.105 - Enterprise)</option>
+        </select>
+      </div>
+
+      <div class="btn-group-row">
+        <button id="btn-toggle-sim" class="btn btn-primary">▶ Iniciar Tráfico</button>
+        <button id="btn-single-req" class="btn btn-secondary">⚡ Pulso Único</button>
+      </div>
+
+      <div class="btn-group-row">
+        <button id="btn-trigger-fault" class="btn btn-danger">💥 Fallo Upstream</button>
+        <button id="btn-reset" class="btn btn-secondary">🔄 Resetear Lab</button>
+      </div>
+    </aside>
+
+    <!-- Centro: Visualizadores Canvas e Histograma en Tiempo Real -->
+    <section class="center-viewport">
+
+      <!-- Métricas Superiores -->
+      <div class="metrics-strip">
+        <div class="metric-box">
+          <span class="metric-label">Tráfico Actual</span>
+          <span class="metric-value" id="metric-rps">0 req/s</span>
+          <span class="metric-sub">Pico: <span id="metric-peak">0 req/s</span></span>
+        </div>
+        <div class="metric-box">
+          <span class="metric-label">Total Procesadas</span>
+          <span class="metric-value" id="metric-total">0</span>
+          <span class="metric-sub">Peticiones recibidas</span>
+        </div>
+        <div class="metric-box">
+          <span class="metric-label">Aceptadas (200 OK)</span>
+          <span class="metric-value" style="color: var(--accent-emerald);" id="metric-accepted">0</span>
+          <span class="metric-sub">Tasa: <span id="metric-pass-rate">100%</span></span>
+        </div>
+        <div class="metric-box">
+          <span class="metric-label">Bloqueadas (429)</span>
+          <span class="metric-value" style="color: var(--accent-amber);" id="metric-limited">0</span>
+          <span class="metric-sub">Circuit 503: <span id="cb-status-badge" class="status-badge status-200">CLOSED</span></span>
+        </div>
+      </div>
+
+      <!-- Lienzo 1: Flujo Físico del Algoritmo y Circuit Breaker FSM -->
+      <div class="canvas-card">
+        <div class="card-header-bar">
+          <h2><span>🔬</span> Visualización Física de Estado (Token/Leaky & Circuit FSM)</h2>
+          <span class="badge">60 FPS Hardware Accelerated</span>
+        </div>
+        <div class="canvas-wrapper">
+          <canvas id="canvas-algorithm"></canvas>
+        </div>
+      </div>
+
+      <!-- Lienzo 2: Caudal de Tráfico Temporal (RPS 200 vs 429 vs 503) -->
+      <div class="canvas-card">
+        <div class="card-header-bar">
+          <h2><span>📊</span> Telemetría de Tráfico en Vivo (Caudal apilado)</h2>
+          <span class="badge">IETF RateLimit-* Live Feed</span>
+        </div>
+        <div class="canvas-wrapper">
+          <canvas id="canvas-traffic"></canvas>
+        </div>
+      </div>
+
+      <!-- Laboratorio de Resiliencia: Exponential Backoff + Jitter -->
+      <div class="canvas-card">
+        <div class="card-header-bar">
+          <h2><span>🛡️</span> Resiliencia: Mitigación de Thundering Herd con Jitter</h2>
+        </div>
+        <div style="display: flex; gap: 0.75rem; align-items: center; font-size: 0.8rem;">
+          <label>Estrategia:</label>
+          <select id="select-jitter-strat" style="padding: 0.3rem 0.6rem;">
+            <option value="full_jitter">Full Jitter (Recomendado AWS/Cloudflare)</option>
+            <option value="equal_jitter">Equal Jitter (Híbrido Determinista)</option>
+            <option value="decorrelated_jitter">Decorrelated Jitter</option>
+            <option value="exponential">Exponencial Puro (Vulnerable a Tormentas)</option>
+            <option value="none">Sin Backoff (Reintento Inmediato Peligroso)</option>
+          </select>
+          <label>Base (ms):</label>
+          <input type="number" id="input-jitter-base" value="200" style="width: 70px; padding: 0.3rem;">
+          <button id="btn-test-jitter" class="btn btn-secondary" style="padding: 0.35rem 0.75rem;">Simular 5 Reintentos</button>
+        </div>
+        <ul id="jitter-results-list" style="font-family: var(--font-mono); font-size: 0.75rem; color: var(--text-muted); padding-left: 1.25rem; display: flex; flex-direction: column; gap: 0.2rem; margin-top: 0.4rem;">
+          <li>Configura y ejecuta una simulación de reintento para observar la dispersión temporal.</li>
+        </ul>
+      </div>
+
+    </section>
+
+    <!-- Panel Derecho: Emulador HTTP, SQLite Telemetry y Generador Edge Workers -->
+    <aside class="panel">
+      
+      <div class="panel-title">
+        <span class="icon">📡</span> Emulador HTTP & Cabeceras RFC
+      </div>
+
+      <div class="http-inspector">
+        <div class="http-status-line">
+          <span>HTTP/2 Response:</span>
+          <span id="http-code-badge" class="status-badge status-200">200 OK</span>
+        </div>
+        <div style="font-size: 0.7rem; color: var(--text-muted);" id="http-detail-reason">
+          Request routed successfully to edge worker.
+        </div>
+        
+        <div class="headers-table">
+          <div class="header-row">
+            <span class="header-name">RateLimit-Limit:</span>
+            <span class="header-val" id="header-rl-limit">50</span>
+          </div>
+          <div class="header-row">
+            <span class="header-name">RateLimit-Remaining:</span>
+            <span class="header-val" id="header-rl-remaining">49</span>
+          </div>
+          <div class="header-row">
+            <span class="header-name">RateLimit-Reset:</span>
+            <span class="header-val" id="header-rl-reset">1.00s</span>
+          </div>
+          <div class="header-row">
+            <span class="header-name">Retry-After:</span>
+            <span class="header-val" id="header-retry-after">0s</span>
+          </div>
+          <div class="header-row">
+            <span class="header-name">CF-Connecting-IP:</span>
+            <span class="header-val" id="client-ip-display">198.51.100.14</span>
+          </div>
+          <div class="header-row">
+            <span class="header-name">Authorization:</span>
+            <span class="header-val" id="client-apikey-display">cf_live_free_7a9</span>
+          </div>
+          <div class="header-row">
+            <span class="header-name">Tier:</span>
+            <span class="header-val" id="client-tier-display">Free</span>
+          </div>
+        </div>
+      </div>
+
+      <div class="panel-title">
+        <span class="icon">💾</span> Persistencia SQLite (Cloudflare D1)
+      </div>
+
+      <div class="btn-group-row">
+        <button id="btn-save-sql" class="btn btn-secondary" style="font-size: 0.75rem;">Guardar Run</button>
+        <button id="btn-export-sql" class="btn btn-secondary" style="font-size: 0.75rem;">Exportar .SQL</button>
+      </div>
+
+      <div class="sql-table-container">
+        <table class="sql-table">
+          <thead>
+            <tr>
+              <th>ID</th>
+              <th>Algo</th>
+              <th>Total</th>
+              <th>200</th>
+              <th>429</th>
+              <th>503</th>
+              <th>Peak</th>
+            </tr>
+          </thead>
+          <tbody id="sql-table-body">
+            <!-- Filas dinámicas SQLite -->
+          </tbody>
+        </table>
+      </div>
+
+      <div class="panel-title">
+        <span class="icon">⚡</span> Código Serverless para Cloudflare Workers
+      </div>
+
+      <button id="btn-generate-code" class="btn btn-primary" style="font-size: 0.8rem;">
+        ⚡ Regenerar Middleware Edge
+      </button>
+
+      <pre class="code-box"><code id="code-output">// Generando código para Cloudflare Workers...</code></pre>
+
+    </aside>
+
+  </main>
+
+  <!-- Footer Semántico -->
+  <footer class="app-footer">
+    <div>
+      <strong>Codex Edge API Rate-Limiter Lab</strong> — Simulación de Concurrencia y Resiliencia en el Edge.
+    </div>
+    <div>
+      Diseño con tokens HSL • ES2024 Modules • Pure Vanilla JS & Canvas 2D
+    </div>
+  </footer>
+
+  <script type="module" src="js/app.js"></script>
+</body>
+</html>
